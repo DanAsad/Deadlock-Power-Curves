@@ -85,6 +85,10 @@ CACHE = DATA_DIR / "cache"
 FINAL_AFTER_DAYS = 2
 HISTORY_DAYS = 30           # player, hero-experience and draft-prior look-back
 KEEP_CACHE_DAYS = 45        # cache files older than this are deleted
+# a stalled lake read is cancelled and retried (3 tries) after this many seconds; healthy
+# day downloads took 14-113 s and history days up to about 7 minutes
+DOWNLOAD_TIMEOUT = 240
+HISTORY_TIMEOUT = 600
 EXPERIENCE_CAP = 50
 SNAP_MIN = [3, 6, 9, 12, 15, 20, 25, 30, 35, 40, 45, 50, 55, 60]     # minutes with exact stats snapshots
 LIST_COLS = ["heroes0", "heroes1", "accounts0", "accounts1"]
@@ -172,7 +176,7 @@ def fetch_days(days: int, refresh: bool = False, every_minute: bool = False, new
         t0 = time.time()
         # 1) download the day into a local table (the part that can stall), 2) compute locally
         n_raw = _query(con, lambda c, w=when: c.execute(
-            f"CREATE OR REPLACE TEMP TABLE wf_raw AS {RAW_SQL.format(**w)}").fetchone()[0], f"{d} download", timeout=900)
+            f"CREATE OR REPLACE TEMP TABLE wf_raw AS {RAW_SQL.format(**w)}").fetchone()[0], f"{d} download", timeout=DOWNLOAD_TIMEOUT)
         if n_raw is None:
             print(f"  {d}: skipped after 3 attempts", flush=True)
             continue
@@ -217,7 +221,7 @@ def fetch_days(days: int, refresh: bool = False, every_minute: bool = False, new
             a, b = c.execute(PLAYER_HERO_SQL).df(), c.execute(HERO_PAIR_SQL).df()
             c.execute("DROP TABLE ph_raw")
             return a, b
-        res = _query(con, run, f"history {h}", timeout=1200)
+        res = _query(con, run, f"history {h}", timeout=HISTORY_TIMEOUT)
         if res is None:
             continue
         ph = res[0].astype({"account_id": "int64", "hero_id": "int16", "n": "int32", "wins": "int32", "spm": "float32"})
