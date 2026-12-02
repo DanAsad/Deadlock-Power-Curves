@@ -170,7 +170,7 @@ def fetch(days: int, item_ids: list[int], refresh: bool = False) -> pd.DataFrame
                          clip=LEAD_CLIP, bin=LEAD_BIN, own_clip=OWN_CLIP, own_bin=OWN_BIN)
 
         def run(c, raw=raw, sql=sql):
-            # the connection already spills to data/cache/duckdb_tmp; setting that again fails once it was used
+            # the connection already spills to data/cache/duckdb_tmp/<pid>; setting that again fails once it was used
             c.execute(f"SET memory_limit = '{MEMORY_LIMIT}'")
             c.execute(f"CREATE OR REPLACE TEMP TABLE it_raw AS {raw}")
             r = c.execute(sql).df()

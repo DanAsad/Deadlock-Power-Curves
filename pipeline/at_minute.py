@@ -27,7 +27,7 @@ import pandas as pd
 
 from pipeline import config as C
 from pipeline.build import KEYS, expand_slices
-from pipeline.extract import MIN_DURATION_S, _rank_sql, assign_period
+from pipeline.extract import MIN_DURATION_S, TMP_DIR, _rank_sql, assign_period
 from pipeline.stats import Z95
 from pipeline.win_factors import CACHE, FINAL_AFTER_DAYS, _query, _save
 # the hero pages' minute curves keep the 3-45 grid (the win model's grid goes on to 60)
@@ -105,7 +105,7 @@ def fetch(days: int, refresh: bool = False) -> pd.DataFrame:
         def run(c, raw=raw, sql=sql):
             # without a cap DuckDB kept a whole day of stat lists in memory (over 20 GB); spill to disk instead
             c.execute(f"SET memory_limit = '{MEMORY_LIMIT}'; SET preserve_insertion_order = false; "
-                      f"SET temp_directory = '{(CACHE / 'duckdb_tmp').as_posix()}'")
+                      f"SET temp_directory = '{TMP_DIR}'")
             c.execute(f"CREATE OR REPLACE TEMP TABLE am_raw AS {raw}")
             r = c.execute(sql).df()
             c.execute("DROP TABLE am_raw")

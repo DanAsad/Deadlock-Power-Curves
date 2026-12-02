@@ -13,6 +13,7 @@ minutes have a leaver, and the leaver's team wins 0.2% of them, so short games
 said more about who quits than about heroes. Patches are assigned afterwards from the day (see assign_period), so
 editing PATCHES never needs a re-download.
 """
+import os
 import threading
 import time
 from datetime import date, datetime, timedelta, timezone
@@ -110,13 +111,16 @@ def _run_with_timeout(con, fn, timeout_s):
         timer.cancel()
 
 
+# DuckDB spill folder, one per process so jobs running side by side never share temp files
+TMP_DIR = (DATA_DIR / "cache" / "duckdb_tmp" / str(os.getpid())).as_posix()
+
+
 def _connect():
     from pipeline.lake import connect
     con = connect()
     con.execute("SET http_timeout = 60; SET http_retries = 5; SET http_retry_wait_ms = 500;")
     # cap DuckDB's memory and let it spill to disk (uncapped, a day of stat lists took over 20 GB)
-    tmp = (DATA_DIR / "cache" / "duckdb_tmp").as_posix()
-    con.execute(f"SET memory_limit = '8GB'; SET preserve_insertion_order = false; SET temp_directory = '{tmp}';")
+    con.execute(f"SET memory_limit = '8GB'; SET preserve_insertion_order = false; SET temp_directory = '{TMP_DIR}';")
     return con
 
 
