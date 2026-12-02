@@ -172,7 +172,7 @@
  "ranked_table": true,
  "iterations": 500,
  "train_matches": 400000,
- "train_rows": 4820803,
+ "train_rows": 4818566,
  "trained_through": "2026-12-01",
- "saved_at": "2026-12-02T14:42:32+00:00"
+ "saved_at": "2026-12-02T18:23:56+00:00"
 }

@@ -145,7 +145,7 @@
  "ranked_table": true,
  "iterations": 500,
  "train_matches": 400000,
- "train_rows": 4820803,
+ "train_rows": 4818566,
  "trained_through": "2026-12-01",
- "saved_at": "2026-12-02T14:39:52+00:00"
+ "saved_at": "2026-12-02T18:21:24+00:00"
 }
