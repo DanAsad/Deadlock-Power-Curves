@@ -20,10 +20,19 @@ inlined (none for match_player) are added; tables with delete files fall back to
 the extension, which would apply them.
 LAKE_MODE=ducklake attaches through the extension instead (OVERRIDE_DATA_PATH is
 needed there because the catalog stores its build machine's local paths).
+
+Only match_player's "base" files are sorted by day. Its "delta" and "residual" files
+(about 40 GB) are each one row group spanning 2024 to now, so footer statistics can't
+skip them and every one-day query downloaded all of them again. They are copied to
+data/cache/lake_files once (file names are unique, files never change) and read from
+disk; copies the catalog no longer lists are deleted after a day. LAKE_MIRROR=0 turns
+this off (the default on GitHub Actions, whose runners lack the disk space).
 """
 import json
 import os
+import time
 import urllib.request
+from concurrent.futures import ThreadPoolExecutor
 
 import duckdb
 
@@ -34,6 +43,74 @@ MANIFEST_URL = f"{DATA_ROOT}v1/manifest.json"
 MOVING_CATALOG = f"{DATA_ROOT}v1/catalog.ducklake"
 UA = {"User-Agent": "deadlock-power-curves/1.0"}
 CATALOG_DIR = DATA_DIR / "cache" / "lake_catalog"
+MIRROR_DIR = DATA_DIR / "cache" / "lake_files"
+MIRROR_KINDS = ("/delta/", "/residual/")      # files whose rows span every day
+MIRROR_THREADS = 8
+LOCK_STALE_S = 900                            # a lock this old was left by a killed process
+
+
+def _mirror_on() -> bool:
+    return os.environ.get("LAKE_MIRROR", "0" if os.environ.get("GITHUB_ACTIONS") else "1") == "1"
+
+
+def _mirror_file(url: str, size: int) -> str:
+    """Local copy of one lake file (downloaded once, shared by concurrent processes); the URL if that fails."""
+    dest = MIRROR_DIR / url[len(DATA_ROOT):] if url.startswith(DATA_ROOT) else None
+    if dest is None:
+        return url
+    lock = dest.with_name(dest.name + ".lock")
+    tries = 0
+    while not (dest.exists() and dest.stat().st_size == size):
+        dest.parent.mkdir(parents=True, exist_ok=True)
+        try:
+            os.close(os.open(lock, os.O_CREAT | os.O_EXCL | os.O_WRONLY))
+        except FileExistsError:                   # another process is downloading it
+            try:
+                if time.time() - lock.stat().st_mtime > LOCK_STALE_S:
+                    lock.unlink()
+            except OSError:
+                pass
+            time.sleep(5)
+            continue
+        tmp = dest.with_name(f"{dest.name}.{os.getpid()}.part")
+        try:
+            with urllib.request.urlopen(urllib.request.Request(url, headers=UA), timeout=120) as r, open(tmp, "wb") as f:
+                while chunk := r.read(1 << 22):
+                    f.write(chunk)
+            if tmp.stat().st_size != size:
+                raise OSError(f"got {tmp.stat().st_size} of {size} bytes")
+            os.replace(tmp, dest)
+        except Exception as e:
+            tries += 1
+            print(f"  lake: copying {dest.name} failed ({e}); attempt {tries} of 3", flush=True)
+            tmp.unlink(missing_ok=True)
+            if tries >= 3:
+                return url
+        finally:
+            lock.unlink(missing_ok=True)
+    return dest.as_posix()
+
+
+def _mirror(files: list[tuple[str, int]]) -> dict[str, str]:
+    """URL -> local path for the delta/residual files; deletes copies the catalog dropped over a day ago."""
+    todo = [(u, s) for u, s in files if any(k in u for k in MIRROR_KINDS)]
+    missing = [(u, s) for u, s in todo if not (MIRROR_DIR / u[len(DATA_ROOT):]).exists()]
+    if missing:
+        gb = sum(s for _, s in missing) / 2**30
+        print(f"  lake: copying {len(missing)} delta/residual files ({gb:.1f} GB) to {MIRROR_DIR}", flush=True)
+    t0 = time.time()
+    with ThreadPoolExecutor(MIRROR_THREADS) as ex:
+        local = dict(zip([u for u, _ in todo], ex.map(lambda a: _mirror_file(*a), todo)))
+    if missing:
+        print(f"  lake: copied in {time.time() - t0:.0f}s", flush=True)
+    keep = {MIRROR_DIR / u[len(DATA_ROOT):] for u, _ in todo}
+    for f in MIRROR_DIR.rglob("*"):                # dropped files, and .part/.lock left by killed processes
+        if f.is_file() and f not in keep and time.time() - f.stat().st_mtime > 86400:
+            try:
+                f.unlink()
+            except OSError:
+                pass                              # still open in another process
+    return local
 
 
 def catalog_url() -> str:
@@ -83,12 +160,14 @@ def _attach_direct(con, url: str):
         WHERE t.end_snapshot IS NULL AND s.end_snapshot IS NULL""").fetchall()
     inlined = dict(con.execute("SELECT table_id, table_name FROM lakemeta.ducklake_inlined_data_tables").fetchall())
     for table_id, schema, table in tables:
-        files = [r[0] for r in con.execute(
-            "SELECT CASE WHEN path_is_relative THEN ? || path ELSE path END FROM lakemeta.ducklake_data_file "
-            "WHERE table_id = ? AND end_snapshot IS NULL ORDER BY data_file_id", [DATA_ROOT, table_id]).fetchall()]
+        rows = con.execute(
+            "SELECT CASE WHEN path_is_relative THEN ? || path ELSE path END, file_size_bytes FROM lakemeta.ducklake_data_file "
+            "WHERE table_id = ? AND end_snapshot IS NULL ORDER BY data_file_id", [DATA_ROOT, table_id]).fetchall()
+        local = _mirror(rows) if _mirror_on() and table == "match_player" else {}
+        files = [local.get(u, u) for u, _ in rows]
         deletes = con.execute("SELECT count(*) FROM lakemeta.ducklake_delete_file WHERE table_id = ? AND end_snapshot IS NULL",
                               [table_id]).fetchone()[0]
-        if not files or deletes:
+        if not rows or deletes:
             continue                              # nothing to read, or deleted rows to apply: not supported here
         con.execute(f'CREATE SCHEMA IF NOT EXISTS dl."{schema}"')
         sql = f"SELECT * FROM read_parquet({files!r}, union_by_name = true)"
