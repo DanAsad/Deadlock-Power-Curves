@@ -21,6 +21,8 @@ Per split, over all snapshot minutes:
     new-player, wide-skill party)
   * queue models: would a separate model per queue beat the shared one?
 Time split only:
+  * previous model: the model saved by the last run, scored on this run's held-out
+    day before it is replaced (after a patch: how much the patch cost it)
   * every minute: the unified model at each game minute 1-60, and whether
     training on every minute beats training on snapshot minutes only
 
@@ -264,7 +266,44 @@ def ranked_model(df: pd.DataFrame, fit: pd.Series, calib: pd.Series, te: pd.Seri
     return out, model
 
 
-def run(df: pd.DataFrame) -> dict:
+def previous_model(df: pd.DataFrame) -> tuple[dict, pd.Series] | None:
+    """The saved full model from the last run, scored on this run's held-out day (snapshot minutes)
+    before this run replaces it. Skipped when that model was trained on the test day or later."""
+    import joblib
+    f, meta_f, eval_f = DATA_DIR / "model" / "win_model.joblib", DATA_DIR / "model" / "win_model.json", DATA_DIR / "model_eval.json"
+    if not (f.exists() and meta_f.exists() and eval_f.exists()) or "time" not in splits(df):
+        return None
+    meta = json.loads(meta_f.read_text(encoding="utf-8"))
+    _, te, info = splits(df)["time"]
+    held_out_then = meta.get("trained_through")          # the day it was tested on; it trained on the days before
+    if not held_out_then or held_out_then >= info["test_day"]:
+        return None
+    then = json.loads(eval_f.read_text(encoding="utf-8"))
+    model = joblib.load(f)
+    t = df[te & df["minute"].isin(SNAP_MIN)]
+    y, mnt = t["team0_won"].to_numpy(float), t["minute"].to_numpy()
+    p = model.predict(t)
+    minutes = []
+    for m in SNAP_MIN:
+        k = mnt == m
+        if t.loc[k, "match_id"].nunique() >= 1000:
+            minutes.append({"minute": int(m), **scores(y[k], p[k]), "ece": ece(calibration(p[k], y[k]))})
+    out = {"train_first_day": then.get("first_day"), "held_out_day": held_out_then, "patch": then.get("latest_patch"),
+           "overall": {**scores(y, p), "ece": ece(calibration(p, y))}, "minutes": minutes}
+    print(f"  previous model (held out {held_out_then}) on {info['test_day']}: log loss {out['overall']['log_loss']:.4f}, "
+          f"accuracy {out['overall']['accuracy']:.4f}, ECE {out['overall']['ece']:.4f}", flush=True)
+    return out, pd.Series(p, index=t.index)
+
+
+def _try_previous(df: pd.DataFrame):
+    try:
+        return previous_model(df)
+    except Exception as e:                  # a comparison must never cost the whole run
+        print(f"  previous model: skipped ({e})", flush=True)
+        return None
+
+
+def run(df: pd.DataFrame, prev: tuple[dict, pd.Series] | None = None) -> dict:
     from pipeline.model import LIVE_DIFFS, STREAM_DIFFS
     result = {}
     snap = df["minute"].isin(SNAP_MIN)
@@ -320,6 +359,17 @@ def run(df: pd.DataFrame) -> dict:
                 if rm[0]["used"]:
                     save_model(rm[1], info, "win_model_ranked")
             result[name]["every_minute"] = every_minute(df, fit, calib, te, p_uni)
+            if prev:
+                pm, p_prev = prev
+                yy, ids = df.loc[p_prev.index, "team0_won"].to_numpy(float), df.loc[p_prev.index, "match_id"].to_numpy()
+                pm["new_vs_previous"] = paired(row_loss(yy, p_prev.to_numpy()) - row_loss(yy, p_uni.loc[p_prev.index].to_numpy()), ids)
+                pm["new_overall"] = {**scores(yy, p_uni.loc[p_prev.index].to_numpy()),
+                                     "ece": ece(calibration(p_uni.loc[p_prev.index].to_numpy(), yy))}
+                result[name]["previous_model"] = pm
+                c = pm["new_vs_previous"]
+                print(f"  retrained vs previous on the same matches: log loss {pm['new_overall']['log_loss']:.4f} vs "
+                      f"{pm['overall']['log_loss']:.4f} (gain {c['delta_log_loss']:+.4f}, CI {c['ci_low']:+.4f} to "
+                      f"{c['ci_high']:+.4f})", flush=True)
         for s in result[name]["segments"]:
             print(f"  {name:6} {s['label']:26} {s['matches']:>8,} matches | log loss {s['log_loss']:.4f} | "
                   f"acc {s['accuracy']:.3f} | ECE {s['ece']:.4f}", flush=True)
@@ -451,7 +501,7 @@ def main():
         "latest_patch": patches[-1] if patches else None,
         "groups": [{"id": g, "label": GROUP_LABELS.get(g, g), "factors": c} for g, c in GROUPS.items()],
         "new_factors": NEW_FEATS, "flags": FLAGS,
-        "splits": run(df),
+        "splits": run(df, _try_previous(df) if SAVE_MODELS and source != "demo" else None),
     }
     if not SAVE_MODELS:
         return

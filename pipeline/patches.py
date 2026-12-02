@@ -4,7 +4,7 @@
 
 The API lists the official patch-notes posts. A post's title holds the patch
 date ("09-29-2026 Update"); its pub_date is when the post was last edited, so
-the title is used. Everything else reads the cached data/patches.json, so the
+the title is used. Updates announced only on Steam are added by hand (STEAM_ONLY). Everything else reads the cached data/patches.json, so the
 pipeline works offline once it has been fetched.
 """
 import json
@@ -18,6 +18,10 @@ from pipeline.heroes import UA
 PATCHES_URL = "https://api.deadlock-api.com/v1/patches"
 FILE = DATA_DIR / "patches.json"
 MIN_DAYS_ON_PATCH = 7       # use only same-patch history once it covers this many days
+# Big updates Valve announced only on Steam ("Minor Update - MM-DD-YYYY" news posts), so the API's
+# forum-based list misses them. 2026-11-26: base health moved into boons and hundreds of balance
+# changes (follow-ups on 11-27, 11-29 and 11-30 count as the same patch).
+STEAM_ONLY = ["2026-11-26"]
 
 
 def parse(posts: list[dict]) -> list[str]:
@@ -36,7 +40,7 @@ def parse(posts: list[dict]) -> list[str]:
 def fetch() -> list[str]:
     req = urllib.request.Request(PATCHES_URL, headers=UA)
     with urllib.request.urlopen(req, timeout=20) as r:
-        dates = parse(json.loads(r.read().decode("utf-8")))
+        dates = sorted(set(parse(json.loads(r.read().decode("utf-8")))) | set(STEAM_ONLY))
     FILE.parent.mkdir(exist_ok=True)
     FILE.write_text(json.dumps({"fetched_at": datetime.now().isoformat(timespec="seconds"), "patches": dates}, indent=1),
                     encoding="utf-8")

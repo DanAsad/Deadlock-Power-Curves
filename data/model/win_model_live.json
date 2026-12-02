@@ -29,10 +29,10 @@
  "monotone": {
   "souls": 1,
   "guardians": 0,
-  "walkers": 0,
+  "walkers": 1,
   "base_guardians": 1,
-  "shrines": 1,
-  "open_lanes": 1,
+  "shrines": 0,
+  "open_lanes": 0,
   "deepest_push": 0,
   "enemy_abandons": 1,
   "draft_scaling": 0,
@@ -55,9 +55,8 @@
  },
  "constrained": [
   "souls",
+  "walkers",
   "base_guardians",
-  "shrines",
-  "open_lanes",
   "enemy_abandons",
   "draft_strength",
   "draft_synergy",
@@ -68,7 +67,8 @@
  ],
  "free": [
   "guardians",
-  "walkers",
+  "shrines",
+  "open_lanes",
   "deepest_push",
   "draft_scaling",
   "hero_experience",
@@ -140,16 +140,12 @@
   53,
   54,
   55,
-  56,
-  57,
-  58,
-  59,
   60
  ],
  "ranked_table": true,
  "iterations": 500,
  "train_matches": 400000,
- "train_rows": 4874016,
- "trained_through": "2026-11-15",
- "saved_at": "2026-11-16T15:08:03+00:00"
+ "train_rows": 4820803,
+ "trained_through": "2026-12-01",
+ "saved_at": "2026-12-02T14:39:52+00:00"
 }

@@ -321,13 +321,29 @@ This is the first step toward Phase 2: the same rows are the training data.
 `python -m pipeline.evaluate --days 10` measures the team prediction on matches
 it never saw, written to `data/model_eval.json` and shown on the Model check page.
 
-Latest run (16 Nov 2026, minutes 1 to 60): trained on 9 days to 14 Nov (2.0M matches), tested on
-166,944 matches from 15 Nov. Winner picked 65.2% at minute 3, 72.4% at 15,
-81.9% at 30, 79.1% at 45, 72.3% at 60 and 73.6% across the game; calibration error 0.16%.
-Late minutes have far fewer matches to learn from: calibration error stays under
-0.7% to minute 45, then rises to 1.2% at minute 50 and 2.6% at minute 60. The
-random-split check agrees (73.7%, 0.19%). A ranked-only model was retested and
-again gave no gain (log loss 0.5248 vs 0.5240 for the shared model).
+Latest run (2 Dec 2026, after the 26 Nov patch): trained on the 4 full days after
+the patch (27–30 Nov, 884k matches, 400k sampled for training), tested on
+163,478 matches from 1 Dec. Winner picked 64.4% at minute 3, 71.8% at 15,
+82.1% at 30, 78.8% at 45, 73.2% at 60 and 73.0% across the game; calibration
+error 0.23%. It stays under 0.7% to minute 50, then rises to 2.0% at minute 55
+and 3.1% at minute 60, where there are few matches to learn from. The
+random-split check agrees (73.5%, 0.37%). A ranked-only model was retested and
+again gave no gain (log loss 0.5376 vs 0.5374 for the shared model).
+
+**What the patch cost the old model.** The 26 Nov 2026 update moved part of
+every hero's base health into boons and changed hundreds of numbers. Before
+replacing the saved model (trained 6–14 Nov), the evaluation scores it on the
+same 1 Dec matches. It lost very little: accuracy 73.0% for both, log loss
+0.5173 vs 0.5163 for the retrained model (gain 0.0007, 95% CI 0.0005 to 0.0010,
+paired by match). The clearest change is early-game calibration: over minutes
+3–15 the old model's percentages were off by 1.0% on average, the retrained
+model's by 0.3%. Souls and objectives decide the later minutes, and they mean
+the same after a balance patch. Hero strength in the draft factors still comes
+from before the patch: after a patch, history switches to post-patch games only
+once 7 days have passed (`pipeline/patches.py` MIN_DAYS_ON_PATCH).
+
+The previous run (16 Nov 2026, tested on 15 Nov, before the patch) picked the
+winner 65.2% at minute 3, 72.4% at 15, 81.9% at 30 and 73.6% across the game.
 
 The per-minute linear weights now have a weak prior (penalty w²/2 per raw unit,
 `model.RAW_PRIOR`). Without it, a rare event whose few training rows all won got
@@ -432,7 +448,7 @@ loss, lower is better.
   team souls, objective masks, heroes, account ids, abandons, start time and
   queue while a game runs, but no kills, deaths or per-player stats. So two
   models are saved: `data/model/win_model.joblib` (all factors, for finished
-  matches) and `win_model_live.joblib` (live fields only; 72.6% vs 73.6%
+  matches) and `win_model_live.joblib` (live fields only; 72.1% vs 73.0%
   accuracy over all snapshot minutes).
 - **Live broadcast check.** The API's live broadcast query
   (`/v1/matches/demo/live/query`) works for any match in progress, by id, and

@@ -4,7 +4,7 @@ import { Calibration } from "../charts/Calibration";
 import { EffectBars, type EffectRow } from "../charts/EffectBars";
 import { LossLines } from "../charts/LossLines";
 import { Loading, ViewToggle } from "../components/ui";
-import { int, pct } from "../format";
+import { date, int, pct } from "../format";
 
 interface Scores { log_loss: number; brier: number; accuracy: number; auc: number }
 interface Delta { delta_log_loss: number; ci_low: number; ci_high: number }
@@ -42,7 +42,22 @@ interface SplitEval {
   segment_models?: { id: string; label: string; train_matches: number; matches: number; skipped?: boolean;
     shared?: Scores; own?: Scores; own_vs_shared?: Delta; used?: boolean }[];
   segments?: Segment[]; queue_models?: QueueModel[]; every_minute?: EveryMinute | null;
+  previous_model?: PreviousModel;
 }
+// The model the last run saved, scored on this run's test day before being replaced
+interface PreviousModel {
+  train_first_day: string | null; held_out_day: string; patch: string | null;
+  overall: Scores & { ece: number }; new_overall?: Scores & { ece: number };
+  minutes: (Scores & { minute: number; ece: number })[];
+  new_vs_previous?: Delta;
+}
+
+// What changed in patches the model was retrained for (dates as in data/patches.json)
+const PATCH_NOTES: Record<string, string> = {
+  "2026-11-26": "Valve's 26 Nov 2026 update moved part of every hero's base health into boons and changed hundreds " +
+    "of numbers; follow-ups on 27, 29 and 30 Nov raised base gun damage and health, added extra respawn time for " +
+    "the richer team and changed the Mid-Boss.",
+};
 interface EvalResponse {
   generated_at: string; source: string; days: number; first_day: string; last_day: string;
   latest_patch?: string | null;
@@ -55,6 +70,7 @@ const ci = (d: Delta) => `${f4(d.ci_low)} to ${f4(d.ci_high)}`;
 // a difference is "clear" when its 95% CI excludes zero
 const verdict = (d: Delta, better: string, worse: string) =>
   d.ci_low > 0 ? better : d.ci_high < 0 ? worse : "no clear difference";
+const dayBefore = (iso: string) => new Date(Date.parse(iso) - 86_400_000).toISOString().slice(0, 10);
 
 export function ModelCheck() {
   const { data, error, loading } = useApi<EvalResponse>("model-eval");
@@ -142,6 +158,10 @@ export function ModelCheck() {
             <Tile label="Calibration error (ECE)" value={pct(cur.ece_unified ?? cur.ece, 1)}
                   sub={`AUC ${f3(main!.auc)} · ${int(cur.n_test)} test matches`} />
           </div>
+        )}
+
+        {splitId === "time" && sp?.previous_model && sp.test_day && (
+          <PatchCheck pm={sp.previous_model} sp={sp} patch={data?.latest_patch ?? null} />
         )}
 
         <div className="card" style={{ marginBottom: 16 }}>
@@ -384,6 +404,97 @@ export function ModelCheck() {
         </span>
       </p>
     </>
+  );
+}
+
+function PatchCheck({ pm, sp, patch }: { pm: PreviousModel; sp: SplitEval; patch: string | null }) {
+  const [view, setView] = useState<"chart" | "table">("chart");
+  const newPatch = !!patch && pm.patch !== patch;
+  const nw = pm.new_overall;
+  const d = pm.new_vs_previous;
+  const byMin = new Map(sp.minutes.map((m) => [m.minute, m]));
+  const rows = pm.minutes.filter((m) => byMin.get(m.minute)?.models.unified);
+  const trainedOn = `${pm.train_first_day ? date(pm.train_first_day) : "?"} – ${date(dayBefore(pm.held_out_day))}`;
+  // early game (minutes 3-15): where pre-game factors (draft, players) carry most of the weight
+  const early = rows.filter((m) => m.minute <= 15);
+  const mean = (v: number[]) => v.reduce((a, b) => a + b, 0) / Math.max(v.length, 1);
+  const eceEarly = { prev: mean(early.map((m) => m.ece)), new: mean(early.map((m) => { const n = byMin.get(m.minute)!; return n.ece_unified ?? n.ece; })) };
+  const accGap = nw ? Math.abs(nw.accuracy - pm.overall.accuracy) : 1;
+  return (
+    <div className="card" style={{ marginBottom: 16 }}>
+      <div className="card-head">
+        <div>
+          <h2>{newPatch ? `After the ${date(patch!)} patch` : "Previous model on the new test day"}</h2>
+          <span className="muted small">
+            {newPatch && PATCH_NOTES[patch!] ? PATCH_NOTES[patch!] + " " : ""}
+            The model was retrained on {sp.train_days} days{newPatch ? " that are all after the patch" : ""} and tested
+            on {date(sp.test_day!)}. The previous model, trained on {trainedOn}{newPatch ? ", before the patch" : ""},
+            is scored on the same {int(sp.matches_test)} test matches.
+          </span>
+          {nw && d && (
+            <p className="small" style={{ margin: "8px 0 0", maxWidth: 760 }}>
+              <b>What the patch changed for the model: {d.ci_low > 0 && accGap < 0.005 ? "very little" : d.ci_low > 0 ? "a measurable amount" : "nothing measurable"}.</b>{" "}
+              {accGap < 0.005
+                ? `Both models pick the winner equally often (${pct(nw.accuracy)} vs ${pct(pm.overall.accuracy)}). `
+                : `The retrained model picks the winner ${pct(nw.accuracy)} of the time, the previous one ${pct(pm.overall.accuracy)}. `}
+              The clearest change is calibration in the first 15 minutes, where the draft and the players' history carry
+              the most weight: the previous model's percentages were off by {pct(eceEarly.prev, 1)} on average there, the
+              retrained model's by {pct(eceEarly.new, 1)}. Later in the game souls and objectives decide, and those mean
+              the same after a balance patch.
+              {newPatch && " Hero strength in the draft factors still comes from games before the patch: the model waits for a week of new games before it uses only post-patch ones."}
+            </p>
+          )}
+        </div>
+        <ViewToggle value={view} onChange={setView} />
+      </div>
+      {nw && (
+        <div className="tiles" style={{ margin: "12px 0" }}>
+          <Tile label="Log loss: retrained vs previous" value={`${f3(nw.log_loss)} vs ${f3(pm.overall.log_loss)}`}
+                sub={d ? `${verdict(d, "retrained is better", "previous was better")}: ${f4(d.delta_log_loss)} (95% CI ${ci(d)})` : ""} />
+          <Tile label="Picks the winner" value={`${pct(nw.accuracy)} vs ${pct(pm.overall.accuracy)}`}
+                sub="all snapshot minutes together" />
+          <Tile label="Calibration error (ECE)" value={`${pct(nw.ece, 2)} vs ${pct(pm.overall.ece, 2)}`}
+                sub="gap between predicted and real win rates" />
+        </div>
+      )}
+      {view === "chart" ? (
+        <>
+          <div className="legend">
+            <span><i className="ln" style={{ background: "var(--series)" }} />Retrained{newPatch ? " after the patch" : ""}</span>
+            <span><i className="ln" style={{ background: "var(--cat-2)" }} />Previous model{newPatch ? " (before the patch)" : ""}</span>
+          </div>
+          <p className="muted small" style={{ margin: "0 0 6px" }}>
+            Calibration error by game minute (lower is better). Log loss and accuracy by minute are in the table view.
+          </p>
+          <LossLines yLabel="Calibration error" format={(v) => pct(v, 1)}
+            series={[
+              { id: "prev", label: "previous model", color: "var(--cat-2)",
+                points: rows.map((m) => ({ x: m.minute, y: m.ece })) },
+              { id: "new", label: "retrained", color: "var(--series)",
+                points: rows.map((m) => { const n = byMin.get(m.minute)!; return { x: m.minute, y: n.ece_unified ?? n.ece }; }) },
+            ]} />
+        </>
+      ) : (
+        <div className="table-wrap">
+          <table>
+            <thead><tr><th>Minute</th><th>Log loss: retrained</th><th>previous</th><th>Accuracy: retrained</th>
+              <th>previous</th><th>ECE: retrained</th><th>previous</th></tr></thead>
+            <tbody>
+              {rows.map((m) => {
+                const n = byMin.get(m.minute)!;
+                return (
+                  <tr key={m.minute}>
+                    <td>{m.minute}</td><td>{f4(n.models.unified.log_loss)}</td><td>{f4(m.log_loss)}</td>
+                    <td>{pct(n.models.unified.accuracy)}</td><td>{pct(m.accuracy)}</td>
+                    <td>{pct(n.ece_unified ?? n.ece, 1)}</td><td>{pct(m.ece, 1)}</td>
+                  </tr>
+                );
+              })}
+            </tbody>
+          </table>
+        </div>
+      )}
+    </div>
   );
 }
 
