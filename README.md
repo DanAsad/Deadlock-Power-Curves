@@ -147,9 +147,11 @@ not retrained there: run `python -m pipeline.evaluate` and
 ## Data
 
 - Lake: `https://data.deadlock-api.com/v1/catalog.ducklake` (DuckLake, read-only,
-  hourly). Connection in `pipeline/lake.py`, which attaches the versioned catalog
-  named in `v1/manifest.json` (the moving one is replaced every few minutes, which
-  broke long pulls). If it breaks, copy the current snippet from
+  hourly). Connection in `pipeline/lake.py`: it downloads the versioned catalog
+  named in `v1/manifest.json` and reads each table's Parquet files directly,
+  because since the lake's reorganisation on 1 Dec 2026 DuckDB's ducklake
+  extension hangs on any day older than about two days. `LAKE_MODE=ducklake`
+  switches back to the extension. If it breaks, copy the current snippet from
   <https://deadlock-api.com/data-dumps>.
 - Schema: `python -m pipeline.explore_schema` regenerates `schema.md`.
 - The pull runs one UTC day at a time (timeout + retries per day) and caches
